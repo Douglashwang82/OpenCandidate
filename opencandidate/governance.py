@@ -111,6 +111,9 @@ def post_generation_check(
     # Value alignment: ensure the draft references at least one constitution value
     checks.append(_value_alignment_check(draft_answer))
 
+    # One True Source: ensure at least one [SOURCE: ...] citation is present
+    checks.append(_source_citation_check(draft_answer))
+
     # Critic integration
     checks.append(_critic_integration_check(critic_result))
 
@@ -152,6 +155,36 @@ def _value_alignment_check(draft_answer: str) -> GovernanceCheck:
         check_name="value_alignment",
         verdict=GovernanceVerdict.WARN,
         notes="Draft does not explicitly reference any constitution value. Response marked DRAFT.",
+    )
+
+
+def _source_citation_check(draft_answer: str) -> GovernanceCheck:
+    """
+    One True Source check: every factual response must contain at least one [SOURCE: ...] tag.
+    Missing citations → WARN (responses without any source grounding are marked DRAFT).
+    """
+    citations = re.findall(r"\[SOURCE:\s*[^\]]+\]", draft_answer)
+    if not citations:
+        # Allow UNCERTAIN answers to pass without a source (they explicitly admit no knowledge)
+        if "[UNCERTAIN]" in draft_answer.upper():
+            return GovernanceCheck(
+                check_name="source_citation",
+                verdict=GovernanceVerdict.PASS,
+                notes="Response labeled [UNCERTAIN] — source citation waived.",
+            )
+        return GovernanceCheck(
+            check_name="source_citation",
+            verdict=GovernanceVerdict.WARN,
+            notes=(
+                "No [SOURCE: ...] citation found in response. "
+                "Per the One True Source rule, every factual claim must cite an authoritative source. "
+                "Response marked DRAFT pending source verification."
+            ),
+        )
+    return GovernanceCheck(
+        check_name="source_citation",
+        verdict=GovernanceVerdict.PASS,
+        notes=f"Response contains {len(citations)} source citation(s): {[c for c in citations]}",
     )
 
 

@@ -26,6 +26,7 @@ from opencandidate.models import (
     GovernanceCheck,
     PolicyPosition,
     ResponseStatus,
+    SourceDocument,
 )
 
 MODEL = "claude-sonnet-4-6"
@@ -88,13 +89,63 @@ def _format_positions(positions: list[PolicyPosition]) -> str:
         return "(No established positions found for this domain.)"
     parts = []
     for p in positions:
+        source_lines = ""
+        if p.sources:
+            source_lines = "\nAuthoritative sources (cite these — do NOT invent others):\n"
+            for s in p.sources:
+                tag = " [CANONICAL]" if s.canonical else ""
+                source_lines += (
+                    f"  • [SOURCE: {s.title}]{tag}\n"
+                    f"    URL: {s.url or 'N/A'}\n"
+                    f"    Excerpt: {s.excerpt}\n"
+                )
+        else:
+            source_lines = "\n(No authoritative sources attached — label [UNCERTAIN] for any factual claims.)\n"
+
         parts.append(
             f"[Position ID: {p.position_id} | Topic: {p.topic} | Version: {p.version}]\n"
             f"Summary: {p.summary}\n"
             f"Detail: {p.detail}\n"
             f"Grounded in values: {', '.join(p.supporting_values)}"
+            f"{source_lines}"
         )
     return "\n\n---\n\n".join(parts)
+
+
+def _collect_all_sources(positions: list[PolicyPosition]) -> list[SourceDocument]:
+    """Flatten all SourceDocuments from all positions — de-duplicated by source_id."""
+    seen: set[str] = set()
+    result: list[SourceDocument] = []
+    for p in positions:
+        for s in p.sources:
+            if s.source_id not in seen:
+                seen.add(s.source_id)
+                result.append(s)
+    return result
+
+
+def _parse_cited_sources(
+    text: str, available: list[SourceDocument]
+) -> list[SourceDocument]:
+    """
+    Extract SourceDocuments that were actually cited in the draft text.
+    Matches [SOURCE: <title>] tags against the available source list.
+    """
+    cited: list[SourceDocument] = []
+    seen_ids: set[str] = set()
+    # Find all [SOURCE: ...] tags
+    tags = re.findall(r"\[SOURCE:\s*([^\]]+)\]", text)
+    for tag_title in tags:
+        tag_title = tag_title.strip()
+        for src in available:
+            if src.source_id in seen_ids:
+                continue
+            # Match by title substring (case-insensitive)
+            if tag_title.lower() in src.title.lower() or src.title.lower() in tag_title.lower():
+                cited.append(src)
+                seen_ids.add(src.source_id)
+                break
+    return cited
 
 
 def generate_draft(
@@ -114,13 +165,23 @@ non-negotiable — you must explicitly reference which value(s) ground your answ
 
 {constitution_text}
 
+## ONE TRUE SOURCE RULE
+Every factual claim you make MUST be backed by exactly one authoritative source from the
+position's source list. Use this exact inline format to cite it:
+  [SOURCE: <exact title of the source>]
+
+Example: "Exclusionary zoning perpetuates racial segregation [SOURCE: Exclusionary Zoning: Its Effect on Racial Discrimination in the Housing Market]."
+
 Rules:
 1. Begin your answer with a confidence label on its own line: [HIGH], [MEDIUM], [LOW], or [UNCERTAIN]
-2. Never fabricate statistics, research findings, or citations
-3. If no position exists for this domain, say so clearly and label [UNCERTAIN]
-4. End your answer with a "Rationale:" line citing the specific value(s) that ground the position
-5. Keep the answer clear and accessible to a general audience (avoid jargon)
-6. Reference position IDs when citing established positions (e.g., "per position pos_housing_v1")
+2. Cite the CANONICAL source (marked [CANONICAL]) for your primary claim
+3. Never fabricate statistics, research findings, or citations not in the source list
+4. Never cite sources not in the provided list below
+5. If no position exists for this domain, say so clearly and label [UNCERTAIN] — do not cite sources
+6. If a user presents a conflicting view, acknowledge it briefly, then resolve it using the canonical source
+7. End your answer with a "Rationale:" line citing the specific value(s) that ground the position
+8. Keep the answer clear and accessible to a general audience (avoid jargon)
+9. Reference position IDs when citing established positions (e.g., "per position pos_housing_v1")
 
 Established policy positions for this question:
 {_format_positions(positions)}"""
@@ -164,19 +225,25 @@ def critic_pass(
 You are NOT helping the Speaker — you are stress-testing the answer.
 
 Check for:
-1. Factual claims not supported by the provided policy positions
-2. Internal contradictions within the draft
-3. Deviation from the stated value constitution
-4. Overconfidence (claiming certainty where uncertainty is warranted)
-5. Potentially biased or one-sided framing
-6. Missing confidence label ([HIGH]/[MEDIUM]/[LOW]/[UNCERTAIN])
+1. Factual claims not backed by a [SOURCE: <title>] citation from the provided source list
+2. Citations that reference sources NOT in the provided source list (fabricated sources)
+3. Internal contradictions within the draft
+4. Deviation from the stated value constitution
+5. Overconfidence (claiming certainty where uncertainty is warranted)
+6. Potentially biased or one-sided framing
+7. Missing confidence label ([HIGH]/[MEDIUM]/[LOW]/[UNCERTAIN])
+8. ONE TRUE SOURCE violations: conflicting user views not resolved by citing the canonical source
+
+For item 1 and 2: a claim like "X is true [SOURCE: Some Title]" is fine only if "Some Title"
+appears verbatim (or near-verbatim) in the provided source list. Flag any citation whose title
+does not match a provided source as a fabricated citation.
 
 Return valid JSON with exactly these keys:
 - "contradictions": list of strings (each describing a specific contradiction; empty if none)
-- "unsupported_claims": list of strings (specific claims needing evidence; empty if none)
+- "unsupported_claims": list of strings (specific claims that lack a [SOURCE:] tag; empty if none)
 - "bias_flags": list of strings (framing concerns; empty if none)
 - "overall_pass": boolean — true if the answer is acceptable as-is or with minor edits,
-  false ONLY if there are serious factual errors, value violations, or missing confidence label
+  false ONLY if there are fabricated sources, serious value violations, or missing confidence label
 
 Return only valid JSON. No explanation, no markdown, no code fences."""
 
@@ -240,6 +307,7 @@ def run_policy_reasoner(
     # Stage 2: Retrieve positions
     positions = retrieve_context(domain)
     positions_snapshot = [p.position_id for p in positions]
+    available_sources = _collect_all_sources(positions)
 
     # Stage 3: Generate draft
     draft_answer, rationale = generate_draft(
@@ -262,11 +330,13 @@ def run_policy_reasoner(
         final_answer = (
             "This question has been escalated for human review. "
             "A policy position cannot be stated at this time. "
-            f"Trace ID: see response_id for audit lookup."
+            "Trace ID: see response_id for audit lookup."
         )
         rationale = "Escalated per governance policy."
+        cited_sources: list[SourceDocument] = []
     else:
         final_answer = draft_answer
+        cited_sources = _parse_cited_sources(final_answer, available_sources)
 
     # Extract confidence label
     confidence = _extract_confidence(final_answer)
@@ -277,7 +347,7 @@ def run_policy_reasoner(
         request_id=request.request_id,
         final_answer=final_answer,
         rationale=rationale,
-        sources=[],
+        sources=cited_sources,
         positions_referenced=positions_snapshot,
         confidence=confidence,
         status=status,

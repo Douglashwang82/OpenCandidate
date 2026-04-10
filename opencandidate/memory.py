@@ -16,7 +16,7 @@ from typing import Optional
 
 import yaml
 
-from opencandidate.models import PolicyPosition
+from opencandidate.models import PolicyPosition, SourceDocument
 
 DB_PATH = Path(__file__).parent.parent / "positions" / "positions.db"
 SEED_DIR = Path(__file__).parent.parent / "positions" / "seed"
@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS policy_positions (
     summary           TEXT NOT NULL,
     detail            TEXT NOT NULL,
     supporting_values TEXT NOT NULL,
+    sources           TEXT NOT NULL DEFAULT '[]',
     created_at        TEXT NOT NULL,
     updated_at        TEXT NOT NULL,
     approved          INTEGER NOT NULL DEFAULT 0
@@ -36,6 +37,10 @@ CREATE TABLE IF NOT EXISTS policy_positions (
 CREATE INDEX IF NOT EXISTS idx_topic    ON policy_positions(topic);
 CREATE INDEX IF NOT EXISTS idx_approved ON policy_positions(approved);
 """
+
+_MIGRATE_SOURCES_COLUMN = (
+    "ALTER TABLE policy_positions ADD COLUMN sources TEXT NOT NULL DEFAULT '[]'"
+)
 
 
 def _connect() -> sqlite3.Connection:
@@ -46,6 +51,8 @@ def _connect() -> sqlite3.Connection:
 
 
 def _row_to_position(row: sqlite3.Row) -> PolicyPosition:
+    raw_sources = row["sources"] if "sources" in row.keys() else "[]"
+    sources = [SourceDocument(**s) for s in json.loads(raw_sources or "[]")]
     return PolicyPosition(
         position_id=row["position_id"],
         topic=row["topic"],
@@ -53,6 +60,7 @@ def _row_to_position(row: sqlite3.Row) -> PolicyPosition:
         summary=row["summary"],
         detail=row["detail"],
         supporting_values=json.loads(row["supporting_values"]),
+        sources=sources,
         created_at=datetime.fromisoformat(row["created_at"]),
         updated_at=datetime.fromisoformat(row["updated_at"]),
         approved=bool(row["approved"]),
@@ -60,10 +68,17 @@ def _row_to_position(row: sqlite3.Row) -> PolicyPosition:
 
 
 def init_db() -> None:
-    """Create schema and load seeds if the table is empty."""
+    """Create schema, migrate if needed, and load seeds if the table is empty."""
     conn = _connect()
     conn.executescript(CREATE_TABLE)
     conn.commit()
+
+    # Migration: add sources column to existing DBs that pre-date v1.1.0
+    try:
+        conn.execute(_MIGRATE_SOURCES_COLUMN)
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass  # Column already exists — that's fine
 
     cursor = conn.execute("SELECT COUNT(*) as cnt FROM policy_positions")
     count = cursor.fetchone()["cnt"]
@@ -87,12 +102,24 @@ def _load_seeds(conn: sqlite3.Connection) -> None:
         topic = data["topic"]
         position_id = f"pos_{topic}_v1"
 
+        # Normalise sources: inject a uuid source_id and retrieved_at if missing
+        raw_sources = data.get("sources", [])
+        normalised = []
+        for s in raw_sources:
+            if "source_id" not in s:
+                s["source_id"] = str(uuid.uuid4())
+            if "retrieved_at" not in s:
+                s["retrieved_at"] = now
+            if "excerpt" not in s:
+                s["excerpt"] = ""
+            normalised.append(s)
+
         conn.execute(
             """
             INSERT OR IGNORE INTO policy_positions
                 (position_id, topic, version, summary, detail,
-                 supporting_values, created_at, updated_at, approved)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 supporting_values, sources, created_at, updated_at, approved)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 position_id,
@@ -101,6 +128,7 @@ def _load_seeds(conn: sqlite3.Connection) -> None:
                 data["summary"],
                 data["detail"],
                 json.dumps(data.get("supporting_values", [])),
+                json.dumps(normalised),
                 now,
                 now,
                 1 if data.get("approved", False) else 0,
@@ -141,6 +169,7 @@ def upsert_position(
     summary: str,
     detail: str,
     supporting_values: list[str],
+    sources: list[dict] | None = None,
     approved: bool = False,
 ) -> PolicyPosition:
     """Insert a new version for a topic. Old versions are retained."""
@@ -155,12 +184,22 @@ def upsert_position(
     position_id = f"pos_{topic}_v{next_version}"
     now = datetime.utcnow().isoformat()
 
+    normalised_sources: list[dict] = []
+    for s in (sources or []):
+        if "source_id" not in s:
+            s["source_id"] = str(uuid.uuid4())
+        if "retrieved_at" not in s:
+            s["retrieved_at"] = now
+        if "excerpt" not in s:
+            s["excerpt"] = ""
+        normalised_sources.append(s)
+
     conn.execute(
         """
         INSERT INTO policy_positions
             (position_id, topic, version, summary, detail,
-             supporting_values, created_at, updated_at, approved)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             supporting_values, sources, created_at, updated_at, approved)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             position_id,
@@ -169,6 +208,7 @@ def upsert_position(
             summary,
             detail,
             json.dumps(supporting_values),
+            json.dumps(normalised_sources),
             now,
             now,
             1 if approved else 0,

@@ -32,4 +32,17 @@ supporting_values:
   - equity
   - epistemic_humility
   - fiscal_responsibility
+sources:
+  - title: "IPCC Sixth Assessment Report: Climate Change 2023 — Synthesis Report"
+    url: "https://www.ipcc.ch/report/ar6/syr/"
+    excerpt: "Human activities, principally through emissions of greenhouse gases, have unequivocally caused global warming. Widespread and rapid changes in the atmosphere, ocean, cryosphere, and biosphere have occurred. Without deep emissions reductions, global warming will exceed 1.5°C during the 21st century."
+    canonical: true
+  - title: "IMF Fiscal Monitor: Climate Crossroads (October 2023)"
+    url: "https://www.imf.org/en/Publications/FM/Issues/2023/10/10/fiscal-monitor-october-2023"
+    excerpt: "Carbon pricing remains the most cost-efficient policy tool for reducing greenhouse gas emissions. A global carbon price of $75 per metric ton of CO2 by 2030 is consistent with limiting warming to 2°C, but current average prices are far below this level."
+    canonical: false
+  - title: "DOE Industrial Decarbonization Roadmap (2022)"
+    url: "https://www.energy.gov/industrial-technologies/industrial-decarbonization-roadmap"
+    excerpt: "A just transition requires targeted workforce development, community investment, and early engagement with workers and communities dependent on fossil fuel industries to ensure economic opportunities are available as the energy system transforms."
+    canonical: false
 approved: true

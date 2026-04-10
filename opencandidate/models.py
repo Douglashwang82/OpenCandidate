@@ -56,6 +56,7 @@ class PolicyPosition(BaseModel):
     summary: str
     detail: str
     supporting_values: list[str]
+    sources: list["SourceDocument"] = Field(default_factory=list)  # authoritative source docs
     created_at: datetime
     updated_at: datetime
     approved: bool = False
@@ -67,6 +68,7 @@ class SourceDocument(BaseModel):
     url: Optional[str] = None
     excerpt: str
     retrieved_at: datetime = Field(default_factory=datetime.utcnow)
+    canonical: bool = False  # True = the one authoritative source for a claim
 
 
 class GovernanceCheck(BaseModel):

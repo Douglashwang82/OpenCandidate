@@ -29,4 +29,17 @@ supporting_values:
   - harm_prevention
   - evidence_based_reasoning
   - human_dignity
+sources:
+  - title: "Exclusionary Zoning: Its Effect on Racial Discrimination in the Housing Market"
+    url: "https://www.urban.org/sites/default/files/publication/104342/exclusionary-zoning.pdf"
+    excerpt: "Exclusionary zoning—land-use regulations that restrict the type and density of housing in a community—has been shown to perpetuate racial and economic segregation by preventing the development of lower-cost housing options near high-opportunity areas."
+    canonical: true
+  - title: "Inclusionary Zoning and Mixed-Income Communities (HUD)"
+    url: "https://www.huduser.gov/portal/periodicals/em/spring13/highlight3.html"
+    excerpt: "Inclusionary zoning policies that require a share of affordable units in new market-rate developments have produced tens of thousands of affordable units in jurisdictions across the United States."
+    canonical: false
+  - title: "Worst Case Housing Needs 2021 Report to Congress (HUD)"
+    url: "https://www.huduser.gov/portal/publications/worst-case-housing-needs-2021-report.html"
+    excerpt: "Very low-income renters who pay more than half their income for housing or live in severely inadequate conditions represent the population for whom private markets will not deliver without direct public subsidy."
+    canonical: false
 approved: true

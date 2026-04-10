@@ -5,6 +5,49 @@ Format: [version] - date, then Added / Changed / Removed sections.
 
 ---
 
+## [0.1.1] - 2026-04-10
+
+### Added — One True Source principle
+
+- **constitution/values.yaml v1.1.0** — added "One True Source" governance rule:
+  every factual claim must be tied to exactly one authoritative, verifiable source
+  from the position's source list. Conflicting user views are acknowledged but resolved
+  by the canonical source, not by opinion or popularity.
+
+- **SourceDocument.canonical** (models.py) — new boolean field marks the single
+  authoritative source for a position's primary claim.
+
+- **PolicyPosition.sources** (models.py) — list of `SourceDocument` attached directly
+  to each position; these are the only sources the Speaker agent may cite.
+
+- **memory.py** — `sources` JSON column added to `policy_positions` table;
+  automatic schema migration (ALTER TABLE) for existing DBs; `upsert_position()` now
+  accepts a `sources: list[dict]` parameter; seed loader normalises source IDs.
+
+- **positions/seed/housing.yaml** — 3 authoritative sources added:
+  Urban Institute "Exclusionary Zoning" (canonical), HUD "Inclusionary Zoning", HUD "Worst Case Housing Needs 2021".
+
+- **positions/seed/climate.yaml** — 3 authoritative sources added:
+  IPCC AR6 Synthesis Report (canonical), IMF Fiscal Monitor: Climate Crossroads, DOE Industrial Decarbonization Roadmap.
+
+- **reasoner.py** — `_format_positions()` now includes source list with [CANONICAL] tags;
+  `_collect_all_sources()` flattens sources from all positions; `_parse_cited_sources()`
+  extracts `[SOURCE: title]` tags from generated text and returns matching SourceDocuments.
+
+- **reasoner.py Speaker prompt** — added One True Source rule: every factual claim must use
+  `[SOURCE: <exact title>]` inline format; CANONICAL source must be cited for primary claim;
+  conflicting user views resolved by citing the canonical source.
+
+- **reasoner.py Critic prompt** — added checks for: factual claims missing `[SOURCE:]` tag,
+  citations referencing sources not in the provided list (fabricated sources), and One True
+  Source violations where conflicting views are not resolved by the canonical source.
+
+- **governance.py** — new `_source_citation_check()` post-generation check: WARN if response
+  contains no `[SOURCE:]` citations (unless labeled [UNCERTAIN]); PASS lists all citations found.
+  `CandidateResponse.sources` is now populated with the parsed `SourceDocument` objects.
+
+---
+
 ## [0.1.0] - 2026-04-10
 
 ### Added
