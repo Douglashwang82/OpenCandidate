@@ -96,3 +96,53 @@ def test_unapproved_position_not_returned(tmp_db):
     )
     positions = memory_module.get_positions_for_domain("education")
     assert positions == []
+
+
+# ── Conversation Memory Tests ──────────────────────────────────────────────────
+
+
+def test_save_turn_creates_turn(tmp_db):
+    turn = memory_module.save_turn("sess-1", "User_A", "housing markets are self-correcting")
+    assert turn.session_id == "sess-1"
+    assert turn.speaker == "User_A"
+    assert turn.content == "housing markets are self-correcting"
+    assert turn.turn_number == 1
+
+
+def test_turn_numbers_increment_per_session(tmp_db):
+    memory_module.save_turn("sess-2", "User_A", "first message")
+    memory_module.save_turn("sess-2", "agent", "first response")
+    turn3 = memory_module.save_turn("sess-2", "User_B", "second message")
+    assert turn3.turn_number == 3
+
+
+def test_get_session_history_ordered_oldest_first(tmp_db):
+    memory_module.save_turn("sess-3", "citizen", "question 1")
+    memory_module.save_turn("sess-3", "agent", "answer 1")
+    memory_module.save_turn("sess-3", "citizen", "question 2")
+    history = memory_module.get_session_history("sess-3")
+    assert len(history) == 3
+    assert history[0].turn_number < history[1].turn_number < history[2].turn_number
+
+
+def test_get_session_history_limit_returns_most_recent(tmp_db):
+    for i in range(25):
+        memory_module.save_turn("sess-4", "citizen", f"message {i}")
+    history = memory_module.get_session_history("sess-4", limit=20)
+    assert len(history) == 20
+    # The most recent 20 — content should end at message 24
+    assert history[-1].content == "message 24"
+    assert history[0].content == "message 5"
+
+
+def test_sessions_are_isolated(tmp_db):
+    memory_module.save_turn("sess-A", "citizen", "session A message")
+    memory_module.save_turn("sess-B", "citizen", "session B message")
+    assert len(memory_module.get_session_history("sess-A")) == 1
+    assert len(memory_module.get_session_history("sess-B")) == 1
+    assert memory_module.get_session_history("sess-A")[0].content == "session A message"
+
+
+def test_get_session_history_empty_returns_empty(tmp_db):
+    history = memory_module.get_session_history("nonexistent-session")
+    assert history == []

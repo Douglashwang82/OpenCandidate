@@ -16,7 +16,7 @@ from typing import Optional
 
 import yaml
 
-from opencandidate.models import PolicyPosition, SourceDocument
+from opencandidate.models import ConversationTurn, PolicyPosition, SourceDocument
 
 DB_PATH = Path(__file__).parent.parent / "positions" / "positions.db"
 SEED_DIR = Path(__file__).parent.parent / "positions" / "seed"
@@ -41,6 +41,19 @@ CREATE INDEX IF NOT EXISTS idx_approved ON policy_positions(approved);
 _MIGRATE_SOURCES_COLUMN = (
     "ALTER TABLE policy_positions ADD COLUMN sources TEXT NOT NULL DEFAULT '[]'"
 )
+
+CREATE_CONVERSATION_TABLE = """
+CREATE TABLE IF NOT EXISTS conversation_turns (
+    turn_id      TEXT PRIMARY KEY,
+    session_id   TEXT NOT NULL,
+    turn_number  INTEGER NOT NULL,
+    speaker      TEXT NOT NULL,
+    content      TEXT NOT NULL,
+    timestamp    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_session_id   ON conversation_turns(session_id);
+CREATE INDEX IF NOT EXISTS idx_session_turn ON conversation_turns(session_id, turn_number);
+"""
 
 
 def _connect() -> sqlite3.Connection:
@@ -71,6 +84,7 @@ def init_db() -> None:
     """Create schema, migrate if needed, and load seeds if the table is empty."""
     conn = _connect()
     conn.executescript(CREATE_TABLE)
+    conn.executescript(CREATE_CONVERSATION_TABLE)
     conn.commit()
 
     # Migration: add sources column to existing DBs that pre-date v1.1.0
@@ -228,3 +242,74 @@ def list_all_topics() -> list[str]:
     ).fetchall()
     conn.close()
     return [r["topic"] for r in rows]
+
+
+# ── Conversation Memory ────────────────────────────────────────────────────────
+
+
+def _row_to_turn(row: sqlite3.Row) -> ConversationTurn:
+    return ConversationTurn(
+        turn_id=row["turn_id"],
+        session_id=row["session_id"],
+        turn_number=row["turn_number"],
+        speaker=row["speaker"],
+        content=row["content"],
+        timestamp=datetime.fromisoformat(row["timestamp"]),
+    )
+
+
+def save_turn(session_id: str, speaker: str, content: str) -> ConversationTurn:
+    """
+    Append a new turn to the session's conversation history.
+    turn_number is auto-incremented per session.
+    """
+    conn = _connect()
+
+    row = conn.execute(
+        "SELECT MAX(turn_number) as max_t FROM conversation_turns WHERE session_id = ?",
+        (session_id,),
+    ).fetchone()
+    next_turn = (row["max_t"] or 0) + 1
+
+    turn_id = str(uuid.uuid4())
+    now = datetime.utcnow().isoformat()
+
+    conn.execute(
+        """
+        INSERT INTO conversation_turns (turn_id, session_id, turn_number, speaker, content, timestamp)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (turn_id, session_id, next_turn, speaker, content, now),
+    )
+    conn.commit()
+    conn.close()
+
+    return ConversationTurn(
+        turn_id=turn_id,
+        session_id=session_id,
+        turn_number=next_turn,
+        speaker=speaker,
+        content=content,
+        timestamp=datetime.fromisoformat(now),
+    )
+
+
+def get_session_history(session_id: str, limit: int = 20) -> list[ConversationTurn]:
+    """
+    Return the most recent `limit` turns for a session, ordered oldest-first.
+    Uses a subquery to select the tail (DESC), then re-orders chronologically (ASC).
+    """
+    conn = _connect()
+    rows = conn.execute(
+        """
+        SELECT * FROM (
+            SELECT * FROM conversation_turns
+            WHERE session_id = ?
+            ORDER BY turn_number DESC
+            LIMIT ?
+        ) ORDER BY turn_number ASC
+        """,
+        (session_id, limit),
+    ).fetchall()
+    conn.close()
+    return [_row_to_turn(r) for r in rows]

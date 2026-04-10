@@ -148,3 +148,48 @@ def test_get_audit_found(client):
     assert resp.status_code == 200
     assert resp.json()["event_id"] == "event-1"
     assert resp.json()["critic_passed"] is True
+
+
+# ── Session history endpoint tests ────────────────────────────────────────────
+
+
+def test_post_questions_accepts_speaker_name(client):
+    with patch("opencandidate.api.handle_request", return_value=_make_stable_response()):
+        resp = client.post("/questions", json={
+            "question": "What is your housing policy?",
+            "session_id": "test-session",
+            "speaker_name": "User_A",
+        })
+    assert resp.status_code == 200
+
+
+def test_get_session_history_not_found(client):
+    with patch("opencandidate.api.get_session_history", return_value=[]):
+        resp = client.get("/sessions/nonexistent-session/history")
+    assert resp.status_code == 404
+
+
+def test_get_session_history_found(client):
+    from datetime import datetime
+    from opencandidate.models import ConversationTurn
+
+    mock_turns = [
+        ConversationTurn(
+            session_id="sess-1", turn_number=1, speaker="User_A",
+            content="housing markets are self-correcting",
+            timestamp=datetime.utcnow(),
+        ),
+        ConversationTurn(
+            session_id="sess-1", turn_number=2, speaker="agent",
+            content="[HIGH] While User_A argues markets self-correct...",
+            timestamp=datetime.utcnow(),
+        ),
+    ]
+    with patch("opencandidate.api.get_session_history", return_value=mock_turns):
+        resp = client.get("/sessions/sess-1/history")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["session_id"] == "sess-1"
+    assert len(data["turns"]) == 2
+    assert data["turns"][0]["speaker"] == "User_A"
+    assert data["turns"][1]["speaker"] == "agent"

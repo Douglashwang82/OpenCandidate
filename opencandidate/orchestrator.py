@@ -17,11 +17,12 @@ import anthropic
 from opencandidate.audit import emit_audit_event
 from opencandidate.constitution import get_constitution_version
 from opencandidate.governance import determine_status, pre_generation_check
-from opencandidate.memory import init_db
+from opencandidate.memory import get_session_history, init_db, save_turn
 from opencandidate.models import (
     AuditEvent,
     CandidateResponse,
     CitizenRequest,
+    ConversationTurn,
     CriticResult,
     GovernanceCheck,
     GovernanceVerdict,
@@ -44,20 +45,24 @@ def handle_request(request: CitizenRequest) -> CandidateResponse:
 
     client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
 
+    # Load session history (if session_id provided) — before governance so critic
+    # has full context; after init_db so the table exists
+    history: list[ConversationTurn] | None = None
+    if request.session_id:
+        history = get_session_history(request.session_id, limit=20)
+
     # Pre-generation governance
     pre_checks = pre_generation_check(request.question)
 
     if any(c.verdict == GovernanceVerdict.BLOCK for c in pre_checks):
         response = _build_blocked_response(request, pre_checks)
     else:
-        workflow = _classify_workflow(request.question)
-        response = run_policy_reasoner(request, client, pre_checks)
-        workflow = workflow  # already determined above
+        response = run_policy_reasoner(request, client, pre_checks, history=history)
 
-    # Determine workflow for audit (in case of blocked response)
+    # Workflow classification for audit
     workflow = _classify_workflow(request.question)
 
-    # Emit audit event
+    # Emit audit event (always — even for blocked responses)
     audit_event = AuditEvent(
         request_id=request.request_id,
         channel=request.channel,
@@ -71,6 +76,11 @@ def handle_request(request: CitizenRequest) -> CandidateResponse:
         response_id=response.response_id,
     )
     emit_audit_event(audit_event)
+
+    # Persist conversation turns after audit so memory failure never corrupts the audit trail
+    if request.session_id:
+        save_turn(request.session_id, request.speaker_name, request.question)
+        save_turn(request.session_id, "agent", response.final_answer)
 
     return response
 

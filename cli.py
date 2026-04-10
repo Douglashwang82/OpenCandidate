@@ -18,15 +18,27 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
-def cmd_ask(question: str, fmt: str) -> None:
+def cmd_ask(
+    question: str,
+    fmt: str,
+    session_id: str | None = None,
+    speaker_name: str = "citizen",
+) -> None:
     from opencandidate.memory import init_db
     from opencandidate.models import CitizenRequest
     from opencandidate.orchestrator import handle_request
 
     init_db()
-    request = CitizenRequest(question=question, channel="cli")
+    request = CitizenRequest(
+        question=question,
+        channel="cli",
+        session_id=session_id,
+        speaker_name=speaker_name,
+    )
 
     print(f"\n[Request ID: {request.request_id}]")
+    if session_id:
+        print(f"[Session: {session_id} | Speaker: {speaker_name}]")
     print(f"Question: {question}\n")
     print("Processing (Speaker + Critic agents running)...\n")
 
@@ -106,6 +118,14 @@ def main() -> None:
     ask_parser.add_argument("question", nargs="?", help="The question to ask")
     ask_parser.add_argument("-q", "--question", dest="question_flag", help="Question (alternative)")
     ask_parser.add_argument("--format", choices=["text", "json"], default="text")
+    ask_parser.add_argument(
+        "--session", dest="session_id", default=None,
+        help="Session ID for multi-turn conversation (reuse the same ID across turns)",
+    )
+    ask_parser.add_argument(
+        "--speaker", dest="speaker_name", default="citizen",
+        help="Your speaker name for attribution in conversation history (e.g. User_A)",
+    )
 
     # audit subcommand
     audit_parser = subparsers.add_parser("audit", help="Look up an audit event")
@@ -122,7 +142,11 @@ def main() -> None:
         if not question:
             ask_parser.print_help()
             sys.exit(1)
-        cmd_ask(question, args.format)
+        cmd_ask(
+            question, args.format,
+            session_id=args.session_id,
+            speaker_name=args.speaker_name,
+        )
 
     elif args.command == "audit":
         cmd_audit(args.trace_id, args.format)

@@ -47,6 +47,16 @@ class CitizenRequest(BaseModel):
     channel: str = "cli"
     question: str
     session_id: Optional[str] = None
+    speaker_name: str = "citizen"  # attribution label stored in conversation history
+
+
+class ConversationTurn(BaseModel):
+    turn_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    session_id: str
+    turn_number: int
+    speaker: str  # "citizen" | "User_A" | "User_B" | "agent"
+    content: str
+    timestamp: datetime = Field(default_factory=datetime.utcnow)
 
 
 class PolicyPosition(BaseModel):

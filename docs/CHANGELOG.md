@@ -5,6 +5,49 @@ Format: [version] - date, then Added / Changed / Removed sections.
 
 ---
 
+## [0.1.2] - 2026-04-10
+
+### Added — Conversation Memory (Dialog Attribution)
+
+- **models.py** — new `ConversationTurn` model (turn_id, session_id, turn_number, speaker,
+  content, timestamp); new `speaker_name: str = "citizen"` field on `CitizenRequest` for
+  per-turn attribution. All existing callers unaffected (default value).
+
+- **memory.py** — new `conversation_turns` SQLite table (turn_id PK, session_id, turn_number,
+  speaker, content, timestamp) with indexes on session_id and (session_id, turn_number).
+  Added to `init_db()` via `executescript(CREATE_CONVERSATION_TABLE)`. New functions:
+  - `save_turn(session_id, speaker, content) → ConversationTurn` — auto-increments turn_number
+  - `get_session_history(session_id, limit=20) → list[ConversationTurn]` — returns most recent
+    N turns, oldest-first (subquery DESC LIMIT, re-ordered ASC)
+
+- **reasoner.py** — `_build_messages()` helper: converts `list[ConversationTurn]` + current
+  question into a strict alternating user/assistant messages array for the Anthropic API.
+  Consecutive same-role turns (e.g. User_A then User_B before agent reply) are merged into
+  a single user message. `generate_draft()` and `critic_pass()` now accept `history` param;
+  `run_policy_reasoner()` accepts `history` and threads it + `request.speaker_name` through.
+  Speaker prompt updated: rule 6 now instructs agent to acknowledge conflicting speakers by
+  name and resolve against the canonical source.
+
+- **orchestrator.py** — `handle_request()` now loads session history before governance check
+  (`get_session_history(request.session_id, limit=20)`) and persists both turns after audit
+  emission (`save_turn` for user question then agent answer). Memory failure never corrupts
+  audit trail (save happens after `emit_audit_event`).
+
+- **api.py** — `QuestionPayload` gains `speaker_name: str = "citizen"`. New endpoint:
+  `GET /sessions/{session_id}/history?limit=20` returns `{session_id, turns: [...]}` or 404.
+
+- **cli.py** — `ask` subcommand gains `--session <id>` and `--speaker <name>` flags. Session
+  header printed when session is active. `cmd_ask()` signature extended with defaults.
+
+- **tests/test_memory.py** — 6 new conversation memory tests: save_turn creates turn, turn
+  numbers increment, history ordered oldest-first, limit returns most recent N, sessions
+  isolated, empty session returns [].
+
+- **tests/test_api.py** — 3 new tests: POST /questions accepts speaker_name, GET
+  /sessions/history returns 404 for unknown session, 200 with turns for known session.
+
+---
+
 ## [0.1.1] - 2026-04-10
 
 ### Added — One True Source principle

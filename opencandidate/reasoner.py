@@ -22,6 +22,7 @@ from opencandidate.memory import get_positions_for_domain
 from opencandidate.models import (
     CandidateResponse,
     CitizenRequest,
+    ConversationTurn,
     CriticResult,
     GovernanceCheck,
     PolicyPosition,
@@ -148,16 +149,63 @@ def _parse_cited_sources(
     return cited
 
 
+def _build_messages(
+    history: list[ConversationTurn] | None,
+    question: str,
+    speaker: str,
+) -> list[dict]:
+    """
+    Build the Claude messages array from conversation history + current question.
+
+    The Anthropic API requires strict user/assistant alternation. Consecutive turns
+    from multiple non-agent speakers are merged into a single user-role message.
+    """
+    messages: list[dict] = []
+
+    for turn in (history or []):
+        role = "assistant" if turn.speaker == "agent" else "user"
+        content = (
+            turn.content
+            if turn.speaker == "agent"
+            else f"[{turn.speaker}] {turn.content}"
+        )
+        # Merge consecutive same-role entries (e.g. User_A then User_B before agent reply)
+        if messages and messages[-1]["role"] == role:
+            messages[-1]["content"] += f"\n\n{content}"
+        else:
+            messages.append({"role": role, "content": content})
+
+    # Append the current question as the final user turn
+    current = f"[{speaker}] {question}"
+    if messages and messages[-1]["role"] == "user":
+        messages[-1]["content"] += f"\n\n{current}"
+    else:
+        messages.append({"role": "user", "content": current})
+
+    return messages
+
+
 def generate_draft(
     question: str,
     positions: list[PolicyPosition],
     constitution_text: str,
     client: anthropic.Anthropic,
+    history: list[ConversationTurn] | None = None,
+    speaker: str = "citizen",
 ) -> tuple[str, str]:
     """
     Speaker agent: generate a policy-grounded answer.
     Returns (answer, rationale).
     """
+    conversation_context = ""
+    if history:
+        conversation_context = (
+            "\n## CONVERSATION CONTEXT\n"
+            "The messages below contain the prior dialog. Each user message is prefixed with "
+            "[Speaker_Name] so you can attribute statements correctly. Remember what each "
+            "speaker said and reference it when relevant to synthesise conflicting views.\n"
+        )
+
     system_prompt = f"""You are the Speaker agent for OpenCandidate, an AI public policy candidate.
 
 Your responses must adhere to the following value constitution. These values are public and
@@ -178,19 +226,21 @@ Rules:
 3. Never fabricate statistics, research findings, or citations not in the source list
 4. Never cite sources not in the provided list below
 5. If no position exists for this domain, say so clearly and label [UNCERTAIN] — do not cite sources
-6. If a user presents a conflicting view, acknowledge it briefly, then resolve it using the canonical source
+6. If speakers present conflicting views, acknowledge each by name (e.g. "User_A argues X while User_B argues Y"), then resolve the conflict by citing the canonical source — never pick sides based on opinion
 7. End your answer with a "Rationale:" line citing the specific value(s) that ground the position
 8. Keep the answer clear and accessible to a general audience (avoid jargon)
 9. Reference position IDs when citing established positions (e.g., "per position pos_housing_v1")
-
+{conversation_context}
 Established policy positions for this question:
 {_format_positions(positions)}"""
+
+    messages = _build_messages(history, question, speaker)
 
     response = client.messages.create(
         model=MODEL,
         max_tokens=1024,
         system=system_prompt,
-        messages=[{"role": "user", "content": question}],
+        messages=messages,
     )
     full_text = response.content[0].text.strip()
 
@@ -216,6 +266,7 @@ def critic_pass(
     positions: list[PolicyPosition],
     constitution_text: str,
     client: anthropic.Anthropic,
+    history: list[ConversationTurn] | None = None,
 ) -> CriticResult:
     """
     Critic agent: adversarially review the draft.
@@ -247,7 +298,19 @@ Return valid JSON with exactly these keys:
 
 Return only valid JSON. No explanation, no markdown, no code fences."""
 
-    user_content = f"""Value constitution:
+    history_section = ""
+    if history:
+        lines = [
+            f"[Turn {t.turn_number}] [{t.speaker}]: {t.content[:500]}"
+            for t in history
+        ]
+        history_section = (
+            "Prior conversation context (for contradiction and attribution detection):\n"
+            + "\n".join(lines)
+            + "\n\n"
+        )
+
+    user_content = f"""{history_section}Value constitution:
 {constitution_text}
 
 Established policy positions:
@@ -291,6 +354,7 @@ def run_policy_reasoner(
     request: CitizenRequest,
     client: anthropic.Anthropic,
     pre_governance_checks: list[GovernanceCheck] | None = None,
+    history: list[ConversationTurn] | None = None,
 ) -> CandidateResponse:
     """
     Full 4-stage pipeline. Returns a CandidateResponse.
@@ -309,14 +373,16 @@ def run_policy_reasoner(
     positions_snapshot = [p.position_id for p in positions]
     available_sources = _collect_all_sources(positions)
 
-    # Stage 3: Generate draft
+    # Stage 3: Generate draft (with full conversation history for multi-turn context)
     draft_answer, rationale = generate_draft(
-        request.question, positions, constitution_text, client
+        request.question, positions, constitution_text, client,
+        history=history, speaker=request.speaker_name,
     )
 
-    # Stage 4: Critic pass
+    # Stage 4: Critic pass (history injected as text context for contradiction detection)
     critic_result = critic_pass(
-        request.question, draft_answer, positions, constitution_text, client
+        request.question, draft_answer, positions, constitution_text, client,
+        history=history,
     )
 
     # Post-generation governance

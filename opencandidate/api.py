@@ -2,11 +2,11 @@
 FastAPI public API for OpenCandidate.
 
 Public endpoints (per docs/SPEC.md):
-  POST /questions              — submit a citizen question
-  GET  /responses/{id}         — retrieve a response by response_id (from audit log)
-  GET  /positions              — list all topics with approved positions
-  GET  /positions/{topic}      — latest approved position for a topic
-  GET  /audit/{trace_id}       — audit event by event_id or response_id
+  POST /questions                  — submit a citizen question
+  GET  /positions                  — list all topics with approved positions
+  GET  /positions/{topic}          — latest approved position for a topic
+  GET  /audit/{trace_id}           — audit event by event_id or response_id
+  GET  /sessions/{session_id}/history  — full conversation history for a session
 """
 
 from __future__ import annotations
@@ -17,7 +17,12 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from opencandidate.audit import read_audit_event
-from opencandidate.memory import get_positions_for_domain, init_db, list_all_topics
+from opencandidate.memory import (
+    get_positions_for_domain,
+    get_session_history,
+    init_db,
+    list_all_topics,
+)
 from opencandidate.models import CitizenRequest
 from opencandidate.orchestrator import handle_request
 
@@ -36,6 +41,7 @@ def startup() -> None:
 class QuestionPayload(BaseModel):
     question: str
     session_id: Optional[str] = None
+    speaker_name: str = "citizen"
 
 
 @app.post("/questions")
@@ -43,6 +49,7 @@ def ask_question(payload: QuestionPayload):
     request = CitizenRequest(
         question=payload.question,
         session_id=payload.session_id,
+        speaker_name=payload.speaker_name,
         channel="api",
     )
     response = handle_request(request)
@@ -75,3 +82,14 @@ def get_audit(trace_id: str):
             detail=f"Audit event not found for trace_id: {trace_id}",
         )
     return event.model_dump()
+
+
+@app.get("/sessions/{session_id}/history")
+def get_session_history_endpoint(session_id: str, limit: int = 20):
+    turns = get_session_history(session_id, limit=limit)
+    if not turns:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No conversation history found for session: {session_id}",
+        )
+    return {"session_id": session_id, "turns": [t.model_dump() for t in turns]}
